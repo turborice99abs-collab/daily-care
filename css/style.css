@@ -1,23 +1,19 @@
 /* ============================================================
    style.css --- スマホ縦画面が最優先。黒・白・深緑のダークUI
-   v0.2: 一覧性を上げるため各パーツを圧縮
    ============================================================ */
 :root{
   --bg:#0b100e; --panel:#131a17; --panel2:#1b2420; --line:#27352e;
   --txt:#e9efeb; --sub:#8ea497; --green:#2f9e6e; --green-d:#1f6d4c;
-  --danger:#c0554d; --radius:12px;
-  --safe-t:env(safe-area-inset-top,0px);
-  --safe-b:env(safe-area-inset-bottom,0px);
+  --danger:#c0554d; --no:#9a6b64; --amber:#c9a227; --radius:12px;
+  --safe-t:env(safe-area-inset-top,0px); --safe-b:env(safe-area-inset-bottom,0px);
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-/* hidden属性を常に優先させる（これが無いとシートが透明な壁になる） */
 [hidden]{display:none !important}
 html,body{margin:0;padding:0}
 body{
   background:var(--bg); color:var(--txt);
   font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Noto Sans JP",sans-serif;
-  font-size:16px; line-height:1.5;
-  -webkit-text-size-adjust:100%;
+  font-size:16px; line-height:1.5; -webkit-text-size-adjust:100%;
 }
 button,input,textarea{font-family:inherit; font-size:16px; color:inherit}
 h2,h3{margin:0}
@@ -28,35 +24,42 @@ h2,h3{margin:0}
   position:sticky; top:0; z-index:20;
   background:rgba(11,16,14,.96); backdrop-filter:blur(8px);
   border-bottom:1px solid var(--line);
-  padding:calc(var(--safe-t) + 9px) 16px 7px;
+  padding:calc(var(--safe-t) + 9px) 16px 8px;
 }
-.appbar-top{display:flex; align-items:flex-end; justify-content:space-between; gap:12px}
-.date{font-size:19px; font-weight:700; letter-spacing:.02em}
-.countdown{font-size:12px; color:var(--sub); margin-top:1px}
-.countdown b{color:var(--green); font-size:13.5px}
-.score{font-variant-numeric:tabular-nums; font-weight:700; line-height:1; white-space:nowrap}
-.score #hScore{font-size:28px; color:var(--green)}
-.score-sep{margin:0 3px; color:var(--sub)}
-.score #hScoreMax{font-size:15px; color:var(--sub)}
-.progress{height:4px; background:var(--panel2); border-radius:99px; margin-top:8px; overflow:hidden}
-.progress i{display:block; height:100%; width:0%; background:var(--green); transition:width .25s ease}
-.editbar,.notice{
+.appbar-top{display:flex; align-items:baseline; justify-content:space-between; gap:10px}
+.date{font-size:19px; font-weight:700}
+.sleep{font-size:12.5px; color:var(--sub); white-space:nowrap}
+.sleep b{color:var(--green); font-size:15px; font-variant-numeric:tabular-nums}
+.countdown{font-size:12px; color:var(--sub); margin-top:2px}
+.editbar,.notice,.legacy{
   display:flex; align-items:center; justify-content:space-between; gap:8px;
-  margin-top:8px; padding:6px 10px; border-radius:9px; font-size:13px;
+  margin-top:8px; padding:6px 10px; border-radius:9px; font-size:12.5px;
 }
 .editbar{background:#3a2f12; color:#f0d79a}
 .notice{background:#12352a; color:#a8e6c6; border:1px solid var(--green-d)}
+.legacy{background:#2a2118; color:#d9bc8a; border:1px solid #4a3a24; display:block}
 .notice .mini{margin-left:6px}
 
 /* ---------- レイアウト ---------- */
-#main{padding:2px 16px calc(var(--safe-b) + 88px)}
-.sec{font-size:12px; color:var(--sub); font-weight:600; margin:16px 0 7px; letter-spacing:.06em}
+#main{padding:6px 16px calc(var(--safe-b) + 88px)}
+.sec{font-size:12px; color:var(--sub); font-weight:600; margin:16px 0 7px; letter-spacing:.05em}
+.sec small{display:block; font-weight:400; font-size:11px; opacity:.8; margin-top:2px; letter-spacing:0}
 .card{background:var(--panel); border:1px solid var(--line); border-radius:var(--radius); padding:13px}
 .list{display:flex; flex-direction:column; gap:8px}
 .foot{color:var(--sub); font-size:11.5px; text-align:center; margin:20px 0 6px}
 .hint{font-size:11.5px; color:var(--sub); margin:8px 0 0; text-align:center}
+.legacy-note{font-size:11.5px; color:#d9bc8a; margin:8px 2px 0}
 
-/* ---------- 時刻ボタン（2列） ---------- */
+/* ---------- 今日の状況 ---------- */
+.sum{padding:11px 13px; margin-top:4px}
+.sum .r{display:flex; justify-content:space-between; gap:10px; padding:4px 0; font-size:13.5px}
+.sum .r + .r{border-top:1px solid var(--line)}
+.sum .k{color:var(--sub); white-space:nowrap}
+.sum .v{text-align:right; font-weight:600}
+.sum .v em{font-style:normal; color:var(--green)}
+.sum .v i{font-style:normal; color:var(--sub); font-weight:400; font-size:12px}
+
+/* ---------- 時刻ボタン ---------- */
 .slots{display:grid; grid-template-columns:1fr 1fr; gap:8px}
 .slot{position:relative; background:var(--panel); border:1px solid var(--line); border-radius:var(--radius)}
 .tapbtn{
@@ -65,48 +68,76 @@ h2,h3{margin:0}
 }
 .tapbtn .lbl{font-size:13px; color:var(--sub); font-weight:600}
 .tapbtn .val{font-size:21px; font-weight:700; font-variant-numeric:tabular-nums; color:var(--sub); line-height:1.15}
+.tapbtn .val.none{font-size:14px; font-weight:600}
 .slot.done{border-color:var(--green-d); background:linear-gradient(135deg,rgba(47,158,110,.16),rgba(47,158,110,.04))}
-.slot.done .lbl{color:var(--green)}
-.slot.done .val{color:var(--green)}
-.more{
-  position:absolute; top:4px; right:4px; width:34px; height:34px; padding:0;
-  border:0; background:transparent; color:var(--sub); font-size:17px; line-height:1; cursor:pointer;
-}
-.more.filled{color:var(--green)}
+.slot.done .lbl,.slot.done .val{color:var(--green)}
 
-/* ---------- チップ（ON/OFF） ---------- */
-.chips{display:grid; grid-template-columns:1fr 1fr; gap:8px}
-.chip{
-  min-height:46px; padding:6px 10px; border-radius:var(--radius);
+/* ---------- 3状態チップ ---------- */
+.chips{display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px}
+.chips.one{grid-template-columns:1fr 1fr}
+.tri{
+  min-height:58px; padding:7px 6px; border-radius:var(--radius);
   background:var(--panel); border:1px solid var(--line); color:var(--txt);
-  font-size:14.5px; font-weight:600; cursor:pointer; text-align:center;
+  font-size:13px; font-weight:600; cursor:pointer; text-align:center;
+  display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px;
 }
-.chip.on{background:var(--green-d); border-color:var(--green); color:#fff}
-.chip.on::before{content:"✓ "}
-.chip.opt{border-style:dashed}
+.tri .st{font-size:12px; font-weight:700; color:var(--sub)}
+.tri.yes{background:var(--green-d); border-color:var(--green); color:#fff}
+.tri.yes .st{color:#bff0d8}
+.tri.no{border-color:var(--no); color:var(--no)}
+.tri.no .st{color:var(--no)}
+.tri.lg{border-style:dashed}
 
-/* ---------- 体調（1行スケール） ---------- */
+/* ---------- 食事の質 ---------- */
+.meal{display:grid; grid-template-columns:58px 1fr 1fr 40px; gap:7px; align-items:stretch; margin-bottom:8px}
+.meal .mname{
+  display:flex; flex-direction:column; align-items:flex-start; justify-content:center;
+  font-size:13px; font-weight:700; color:var(--sub); padding-left:2px;
+}
+.meal .mname small{font-weight:400; font-size:10.5px; font-variant-numeric:tabular-nums}
+.meal .tri{min-height:52px}
+.meal .memo{
+  border:1px solid var(--line); border-radius:10px; background:var(--panel);
+  color:var(--sub); font-size:16px; padding:0;
+}
+.meal .memo.filled{color:var(--green); border-color:var(--green-d)}
+
+/* ---------- 運動 ---------- */
+.wk-head{display:flex; justify-content:space-between; font-size:12.5px; color:var(--sub); margin-bottom:9px}
+.wk-head b{color:var(--green)}
+.wk-grid{display:grid; grid-template-columns:1fr 1fr; gap:8px}
+.wk{
+  min-height:50px; border-radius:11px; background:var(--panel2);
+  border:1px solid var(--line); color:var(--txt); font-size:14px; font-weight:600;
+}
+.wk.on{background:var(--green-d); border-color:var(--green); color:#fff}
+.wk.on.rest{background:#33405a; border-color:#5b74a8}
+.wk.on.no{background:transparent; border-color:var(--no); color:var(--no)}
+.wk.auto{border-style:dashed; color:var(--sub)}
+.wk-clear{
+  width:100%; margin-top:8px; min-height:38px; font-size:12px;
+  background:transparent; border:1px solid var(--line); border-radius:9px; color:var(--sub);
+}
+
+/* ---------- 体調 ---------- */
 .cond{background:var(--panel); border:1px solid var(--line); border-radius:var(--radius); padding:9px 10px 8px; margin-bottom:8px}
-.cond-head{display:flex; justify-content:space-between; align-items:center; margin-bottom:7px}
+.cond-head{display:flex; justify-content:space-between; align-items:center; margin-bottom:3px}
 .cond-head .name{font-size:14px; font-weight:600}
 .cond-head .right{display:flex; align-items:center; gap:8px}
 .cond-head .now{font-size:14px; color:var(--sub); font-variant-numeric:tabular-nums}
 .cond-head .now.set{color:var(--green); font-weight:700}
 .cond-head .clear{background:transparent; border:1px solid var(--line); color:var(--sub);
   border-radius:7px; font-size:11px; padding:3px 8px; cursor:pointer}
+.anchor{display:flex; justify-content:space-between; font-size:10.5px; color:var(--sub); margin:0 2px 5px}
 .scale{display:grid; grid-template-columns:repeat(11,1fr); gap:3px}
-.sc{
-  min-height:40px; padding:0; border-radius:7px; background:var(--panel2); border:1px solid var(--line);
-  color:var(--sub); font-size:13px; font-variant-numeric:tabular-nums; cursor:pointer;
-}
+.sc{min-height:40px; padding:0; border-radius:7px; background:var(--panel2); border:1px solid var(--line);
+  color:var(--sub); font-size:13px; font-variant-numeric:tabular-nums; cursor:pointer}
 .sc.on{background:var(--green); border-color:var(--green); color:#04140d; font-weight:700}
 
 /* ---------- 折りたたみ ---------- */
 .fold{background:var(--panel); border:1px solid var(--line); border-radius:var(--radius); margin-top:12px; overflow:hidden}
-.fold>summary{
-  list-style:none; cursor:pointer; min-height:48px; display:flex; align-items:center;
-  padding:0 14px; font-size:14px; font-weight:600; color:var(--txt);
-}
+.fold>summary{list-style:none; cursor:pointer; min-height:48px; display:flex; align-items:center;
+  padding:0 14px; font-size:14px; font-weight:600}
 .fold>summary::-webkit-details-marker{display:none}
 .fold>summary::after{content:"▾"; margin-left:auto; color:var(--sub)}
 .fold[open]>summary::after{content:"▴"}
@@ -118,7 +149,7 @@ h2,h3{margin:0}
 .numfield,.memolabel{display:block; font-size:12px; color:var(--sub)}
 .memolabel{margin-top:12px}
 .unitwrap{display:flex; align-items:center; gap:6px; margin-top:5px}
-.numfield input, .memolabel textarea, .textinput{
+.numfield input,.memolabel textarea,.textinput{
   width:100%; min-height:46px; padding:9px 12px;
   background:var(--bg); border:1px solid var(--line); border-radius:10px; color:var(--txt);
 }
@@ -135,58 +166,52 @@ button{cursor:pointer}
 .row2{display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:10px}
 
 /* ---------- 報告文 ---------- */
-.report{
-  width:100%; margin-top:12px; padding:12px; line-height:1.8;
+.report{width:100%; margin-top:12px; padding:12px; line-height:1.75;
   background:var(--bg); color:var(--txt); border:1px solid var(--green-d); border-radius:10px;
-  font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:13.5px; resize:vertical;
-}
+  font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:13px; resize:vertical}
 
 /* ---------- 履歴 ---------- */
-.histhead,.hist{display:grid; grid-template-columns:1.5fr .7fr .8fr .8fr .7fr; gap:6px; align-items:center}
+.histhead,.hist{display:grid; grid-template-columns:1.4fr .8fr .8fr .9fr 1fr; gap:5px; align-items:center}
 .histhead{font-size:11px; color:var(--sub); padding:0 12px 6px}
-.hist{
-  width:100%; text-align:left; min-height:52px; padding:7px 12px;
+.hist{width:100%; text-align:left; min-height:52px; padding:7px 10px;
   background:var(--panel); border:1px solid var(--line); border-radius:11px;
-  color:var(--txt); font-size:14px; font-variant-numeric:tabular-nums;
-}
+  color:var(--txt); font-size:13px; font-variant-numeric:tabular-nums}
 .hist .d{font-weight:700}
-.hist .d small{display:block; color:var(--sub); font-weight:400; font-size:11px}
-.hist .s{color:var(--green); font-weight:700}
+.hist .d small{display:block; color:var(--sub); font-weight:400; font-size:10.5px}
+.hist .g{color:var(--green); font-weight:700}
+.hist .mut{color:var(--sub)}
 .hist.today{border-color:var(--green)}
+.hist.lg{border-style:dashed}
 .pmark{color:#e08aa8; font-size:11px; margin-left:3px}
 
 /* ---------- タブ ---------- */
-.tabbar{
-  position:fixed; left:0; right:0; bottom:0; z-index:30;
+.tabbar{position:fixed; left:0; right:0; bottom:0; z-index:30;
   display:grid; grid-template-columns:1fr 1fr; gap:8px;
   padding:7px 16px calc(var(--safe-b) + 7px);
-  background:rgba(11,16,14,.97); border-top:1px solid var(--line); backdrop-filter:blur(8px);
-}
-.tab{
-  min-height:46px; border-radius:11px; border:1px solid var(--line);
-  background:var(--panel); color:var(--sub); font-weight:700;
-}
+  background:rgba(11,16,14,.97); border-top:1px solid var(--line); backdrop-filter:blur(8px)}
+.tab{min-height:46px; border-radius:11px; border:1px solid var(--line);
+  background:var(--panel); color:var(--sub); font-weight:700}
 .tab.is-on{background:var(--green-d); border-color:var(--green); color:#fff}
 
 /* ---------- シート ---------- */
 .sheet{position:fixed; inset:0; z-index:50; display:flex; align-items:flex-end}
 .sheet-bg{position:absolute; inset:0; background:rgba(0,0,0,.6)}
-.sheet-body{
-  position:relative; width:100%; background:var(--panel);
+.sheet-body{position:relative; width:100%; background:var(--panel);
   border-radius:18px 18px 0 0; border-top:1px solid var(--line);
   padding:18px 16px calc(var(--safe-b) + 18px);
-  display:flex; flex-direction:column; gap:10px;
-}
+  display:flex; flex-direction:column; gap:10px; overflow-x:hidden}
+.sheet-body>*{min-width:0; max-width:100%}
 .sheet-body h3{font-size:17px; margin-bottom:2px}
-.timeinput{
-  width:100%; min-height:56px; text-align:center; font-size:26px; font-weight:700;
-  background:var(--bg); border:1px solid var(--line); border-radius:12px; color:var(--txt);
-}
+.timewrap{width:100%; display:block}
+.timeinput{display:block; box-sizing:border-box; width:100%; max-width:100%; min-width:0;
+  -webkit-appearance:none; appearance:none; min-height:56px; padding:10px 6px;
+  text-align:center; font-size:22px; font-weight:600; font-variant-numeric:tabular-nums;
+  background:var(--bg); border:1px solid var(--line); border-radius:12px; color:var(--txt)}
+.sheetgrid{display:grid; grid-template-columns:1fr 1fr; gap:10px}
+.sheetgrid button{min-height:54px; font-size:15px; padding:6px 4px}
 
 /* ---------- トースト ---------- */
-.toast{
-  position:fixed; left:50%; transform:translateX(-50%);
+.toast{position:fixed; left:50%; transform:translateX(-50%);
   bottom:calc(var(--safe-b) + 78px); z-index:60;
   background:#f1f6f3; color:#0b100e; font-size:14px; font-weight:600;
-  padding:10px 18px; border-radius:99px; box-shadow:0 6px 20px rgba(0,0,0,.45);
-}
+  padding:10px 18px; border-radius:99px; box-shadow:0 6px 20px rgba(0,0,0,.45)}

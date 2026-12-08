@@ -1,57 +1,63 @@
 /* ============================================================
-   storage.js --- データの保存・読み出しは必ずここを経由する
+   storage.js --- 保存と読み出し。画面側は localStorage を知らない
    ------------------------------------------------------------
-   画面側(app.js)は localStorage の存在を知らない。
-   将来 Supabase / Google Sheets に移すときは、
-   このファイルの中身だけを差し替えれば済む。
-   そのため全ての関数を async（非同期）にしてある。
+   【重要】旧形式(v0.2以前)のデータは絶対に変換・削除しない。
+   新しい項目は別のキーに書き、旧キーはそのまま残す。
    ============================================================ */
 const Storage = (() => {
 
-  const key  = (date) => CONFIG.STORAGE_PREFIX + date;
-  const IDX  = CONFIG.STORAGE_PREFIX + 'index';
+  const key = (date) => CONFIG.STORAGE_PREFIX + date;
+  const IDX = CONFIG.STORAGE_PREFIX + 'index';
 
-  /* 1日分の空データ（この形が唯一の正） */
+  /* 新形式(v2)の空データ。null = 未入力 */
   function emptyRecord(date) {
     const rec = {
       date,
-      times:     {},   // { wake: "06:10", ... }
-      checks:    {},   // { skinAM: true, ... }
-      meals:     {},   // { breakfast: {食べたもの, protein, veggie} }
-      condition: {},   // { fatigue: 5, skin: 7, mood: 6 }
-      weight: null,
-      waist:  null,
-      memo:   '',
+      v: 2,
+      times:    {},   // { wake:"06:10" } null=未記録
+      care:     {},   // 'yes' | 'no' | null
+      nutri:    {},   // { breakfast:{protein:'yes'|'no'|null, veggie:...} }
+      mealText: {},   // { breakfast:"食べたもの" }
+      workout:  null, // 'r1'|'r2'|'no'|'rest'|null
+      bowel:    null, // 'yes'|'no'|null
+      period:   null, // 'yes'|'no'|null
+      cond:     {},   // 0〜10 または null
+      weight: null, waist: null, memo: '',
       updatedAt: null,
     };
     TIME_SLOTS.forEach(s => { rec.times[s.key] = null; });
-    CHECK_ITEMS.forEach(c => { rec.checks[c.key] = false; });
-    TIME_SLOTS.filter(s => s.meal).forEach(s => {
-      rec.meals[s.meal] = { text: '', protein: false, veggie: false };
+    CARE_ITEMS.forEach(c => { rec.care[c.key] = null; });
+    MEALS.forEach(m => {
+      rec.nutri[m.key] = {};
+      NUTRI_ITEMS.forEach(n => { rec.nutri[m.key][n.key] = null; });
+      rec.mealText[m.key] = '';
     });
-    CONDITION_ITEMS.forEach(c => { rec.condition[c.key] = null; });
+    COND_ITEMS.forEach(c => { rec.cond[c.key] = null; });
     return rec;
   }
 
-  /* 古い保存データに新項目が無くても壊れないように埋める */
+  /* 保存されていたデータを、欠けている項目だけ補って返す。
+     旧形式のキー(checks / meals / condition)はそのまま持ち越す。 */
   function normalize(raw, date) {
     const base = emptyRecord(date);
     if (!raw || typeof raw !== 'object') return base;
-    return {
-      ...base, ...raw,
-      date,
-      times:     { ...base.times,     ...(raw.times     || {}) },
-      checks:    { ...base.checks,    ...(raw.checks    || {}) },
-      condition: { ...base.condition, ...(raw.condition || {}) },
-      meals: Object.fromEntries(
-        Object.keys(base.meals).map(m => [m, { ...base.meals[m], ...((raw.meals || {})[m] || {}) }])
-      ),
-    };
+
+    const out = { ...base, ...raw, date };
+    out.v = (raw.v === 2) ? 2 : 1;                 // v が無ければ旧形式
+    out.times    = { ...base.times,    ...(raw.times    || {}) };
+    out.care     = { ...base.care,     ...(raw.care     || {}) };
+    out.cond     = { ...base.cond,     ...(raw.cond     || {}) };
+    out.mealText = { ...base.mealText, ...(raw.mealText || {}) };
+    out.nutri = Object.fromEntries(MEALS.map(m =>
+      [m.key, { ...base.nutri[m.key], ...((raw.nutri || {})[m.key] || {}) }]));
+    if (raw.workout === undefined) out.workout = null;
+    if (raw.bowel   === undefined) out.bowel   = null;
+    if (raw.period  === undefined) out.period  = null;
+    return out;   // raw.checks / raw.meals / raw.condition は展開で保持済み
   }
 
   function readIndex() {
-    try { return JSON.parse(localStorage.getItem(IDX)) || []; }
-    catch { return []; }
+    try { return JSON.parse(localStorage.getItem(IDX)) || []; } catch { return []; }
   }
   function writeIndex(list) {
     localStorage.setItem(IDX, JSON.stringify([...new Set(list)].sort()));
@@ -60,14 +66,12 @@ const Storage = (() => {
   return {
     emptyRecord,
 
-    /** 指定日の記録を取得（無ければ空データ） */
     async getDay(date) {
       let raw = null;
       try { raw = JSON.parse(localStorage.getItem(key(date))); } catch { raw = null; }
       return normalize(raw, date);
     },
 
-    /** 指定日の記録を保存 */
     async saveDay(date, rec) {
       const data = { ...rec, date, updatedAt: new Date().toISOString() };
       localStorage.setItem(key(date), JSON.stringify(data));
@@ -76,27 +80,28 @@ const Storage = (() => {
       return data;
     },
 
-    /** 保存済みの日付一覧（新しい順） */
-    async listDates() {
-      return readIndex().slice().reverse();
-    },
+    async listDates() { return readIndex().slice().reverse(); },
 
-    /** 履歴画面用に全件まとめて取得（新しい順） */
     async listDays(limit = 400) {
       const dates = (await this.listDates()).slice(0, limit);
       return Promise.all(dates.map(d => this.getDay(d)));
     },
 
-    /** 指定日の記録を削除（取り消し不可） */
     async deleteDay(date) {
       localStorage.removeItem(key(date));
       writeIndex(readIndex().filter(d => d !== date));
     },
 
-    /** 全データをJSONで書き出す（バックアップ用） */
+    /** バックアップ用。保存されている生データをそのまま書き出す */
     async exportAll() {
-      const days = await this.listDays(9999);
-      return JSON.stringify({ app: CONFIG.APP_NAME, version: CONFIG.VERSION, days }, null, 2);
+      const dates = readIndex().slice().sort();
+      const days = dates.map(d => {
+        try { return JSON.parse(localStorage.getItem(key(d))); } catch { return null; }
+      }).filter(Boolean);
+      return JSON.stringify({
+        app: CONFIG.APP_NAME, version: CONFIG.VERSION,
+        exportedAt: new Date().toISOString(), days,
+      }, null, 2);
     },
   };
 })();

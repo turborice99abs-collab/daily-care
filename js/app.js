@@ -1,30 +1,19 @@
 /* ============================================================
-   app.js --- 画面の組み立てと操作。保存は Storage 経由のみ。
+   app.js --- 画面の組み立てと操作
    ============================================================ */
 (() => {
 'use strict';
 
-/* ---------- 小さな道具 ---------- */
-const $  = (id) => document.getElementById(id);
-const pad = (n) => String(n).padStart(2, '0');
+const $ = (id) => document.getElementById(id);
+const { pad, ymd, toDate, prevDay } = Model;
 const WEEK = ['日','月','火','水','木','金','土'];
 
-const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
-const toDate = (s) => { const [y,m,d] = s.split('-').map(Number); return new Date(y, m-1, d); };
-const prevDay = (s) => { const d = toDate(s); d.setDate(d.getDate()-1); return ymd(d); };
-
-/** 深夜はまだ「前日」として扱う */
 function logicalToday() {
   const d = new Date();
   if (d.getHours() < CONFIG.DAY_ROLLOVER_HOUR) d.setDate(d.getDate() - 1);
   return ymd(d);
 }
 const nowHM = () => { const d = new Date(); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
-const trimHM = (hm) => hm ? hm.replace(/^0/, '') : '';
-
-function daysUntil(targetStr, fromStr) {
-  return Math.round((toDate(targetStr) - toDate(fromStr)) / 86400000);
-}
 
 function toast(msg) {
   const t = $('toast');
@@ -34,18 +23,23 @@ function toast(msg) {
 }
 
 /* ---------- 状態 ---------- */
-const state = { date: logicalToday(), rec: null, view: 'today', slot: null, slotDate: null, meal: null };
+const state = { date: logicalToday(), rec: null, prev: null, week: {},
+                view: 'today', slot: null, slotDate: null, meal: null };
 let saveTimer = null;
-let noticeHidden = false;   // 「昨日の就寝」バナーを今回だけ閉じたか
+let noticeHidden = false;
 
 async function load(date) {
   state.date = date;
   state.rec  = await Storage.getDay(date);
+  state.prev = await Storage.getDay(prevDay(date));
+  state.week = {};
+  for (const d of Model.weekRange(date)) {
+    state.week[d] = (d === date) ? state.rec : await Storage.getDay(d);
+  }
   paint();
   await updateSleepNotice();
 }
 
-/** データを変更して保存 */
 function mutate(fn, { immediate = true } = {}) {
   fn(state.rec);
   clearTimeout(saveTimer);
@@ -54,143 +48,206 @@ function mutate(fn, { immediate = true } = {}) {
   paint();
 }
 function flush() { clearTimeout(saveTimer); Storage.saveDay(state.date, state.rec); }
-
-/** 今開いていない日付を書き換える（昨日の就寝の修正など） */
 async function mutateOther(date, fn) {
   const rec = await Storage.getDay(date);
   fn(rec);
   await Storage.saveDay(date, rec);
 }
-
-/* ---------- 達成数 ---------- */
-function score(rec) {
-  let done = 0;
-  for (const k of SCORE_ITEMS) {
-    if (k === 'condition') {
-      if (CONDITION_ITEMS.some(c => rec.condition[c.key] !== null && rec.condition[c.key] !== undefined)) done++;
-    } else if (k in rec.times) {
-      if (rec.times[k]) done++;
-    } else if (k in rec.checks) {
-      if (rec.checks[k]) done++;
-    }
-  }
-  return { done, total: SCORE_ITEMS.length };
-}
+/* 3状態を 未入力 → あり → なし → 未入力 と回す */
+const nextTri = (s) => s === null ? 'yes' : s === 'yes' ? 'no' : null;
 
 /* ============================================================
-   画面の組み立て（最初に1度だけ）
+   組み立て（最初に1度）
    ============================================================ */
 function buildTimeList() {
-  const wrap = $('timeList');
-  wrap.innerHTML = '';
+  const w = $('timeList'); w.innerHTML = '';
   for (const s of TIME_SLOTS) {
     const el = document.createElement('div');
-    el.className = 'slot';
-    el.dataset.slot = s.key;
-    el.innerHTML = `
-      <button type="button" class="tapbtn" data-act="tap" aria-label="${s.label}">
-        <span class="lbl">${s.label}</span><span class="val">--:--</span>
-      </button>
-      ${s.meal ? `<button type="button" class="more" data-act="detail" aria-label="${s.label}の詳細">＋</button>` : ''}`;
-    wrap.appendChild(el);
+    el.className = 'slot'; el.dataset.slot = s.key;
+    el.innerHTML = `<button type="button" class="tapbtn" data-act="tap" aria-label="${s.label}">
+      <span class="lbl">${s.label}</span><span class="val">未記録</span></button>`;
+    w.appendChild(el);
   }
 }
 
-function buildCheckList() {
-  const wrap = $('checkList');
-  wrap.innerHTML = '';
-  for (const c of CHECK_ITEMS) {
+function buildNutri() {
+  const w = $('nutriList'); w.innerHTML = '';
+  for (const m of MEALS) {
+    const row = document.createElement('div');
+    row.className = 'meal'; row.dataset.meal = m.key;
+    row.innerHTML = `
+      <div class="mname">${m.label}<small class="mtime">--:--</small></div>
+      ${NUTRI_ITEMS.map(n => `<button type="button" class="tri" data-n="${n.key}">
+          <span>${n.label}</span><span class="st">未入力</span></button>`).join('')}
+      <button type="button" class="memo" data-act="memo" aria-label="${m.label}のメモ">＋</button>`;
+    w.appendChild(row);
+  }
+}
+
+function buildCare() {
+  const w = $('careList'); w.innerHTML = '';
+  for (const c of CARE_ITEMS) {
     const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'chip' + (c.optional ? ' opt' : '');
-    b.dataset.check = c.key;
-    b.textContent = c.label;
-    wrap.appendChild(b);
+    b.type = 'button'; b.className = 'tri'; b.dataset.care = c.key;
+    b.innerHTML = `<span>${c.label}</span><span class="st">未入力</span>`;
+    w.appendChild(b);
   }
 }
 
-function buildCondList() {
-  const wrap = $('condList');
-  wrap.innerHTML = '';
-  for (const c of CONDITION_ITEMS) {
+function buildOther() {
+  const w = $('bowelBox'); w.innerHTML = '';
+  for (const o of OTHER_ITEMS) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'tri'; b.dataset.other = o.key;
+    b.innerHTML = `<span>${o.label}</span><span class="st">未入力</span>`;
+    w.appendChild(b);
+  }
+}
+
+function buildWorkout() {
+  const g = $('wkGrid'); g.innerHTML = '';
+  for (const s of WORKOUT_STATES) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'wk ' + s.v; b.dataset.wk = s.v;
+    b.textContent = s.label;
+    g.appendChild(b);
+  }
+}
+
+function buildCond() {
+  const w = $('condList'); w.innerHTML = '';
+  for (const c of COND_ITEMS) {
     const el = document.createElement('div');
-    el.className = 'cond';
-    el.dataset.cond = c.key;
-    const cells = Array.from({ length: 11 }, (_, i) =>
-      `<button type="button" class="sc" data-v="${i}">${i}</button>`).join('');
+    el.className = 'cond'; el.dataset.cond = c.key;
     el.innerHTML = `
-      <div class="cond-head">
-        <span class="name">${c.label}</span>
-        <span class="right">
-          <span class="now">未入力</span>
-          <button type="button" class="clear" data-v="">消す</button>
-        </span>
-      </div>
-      <div class="scale">${cells}</div>`;
-    wrap.appendChild(el);
+      <div class="cond-head"><span class="name">${c.label}</span>
+        <span class="right"><span class="now">未入力</span>
+          <button type="button" class="clear" data-v="">消す</button></span></div>
+      <div class="anchor"><span>0 ${c.low}</span><span>${c.high} 10</span></div>
+      <div class="scale">${Array.from({length:11},(_,i)=>`<button type="button" class="sc" data-v="${i}">${i}</button>`).join('')}</div>`;
+    w.appendChild(el);
   }
 }
 
 /* ============================================================
-   画面の描画（値を流し込むだけ。作り直さない）
+   描画
    ============================================================ */
+function triPaint(btn, st, dict) {
+  btn.classList.toggle('yes', st.s === 'yes');
+  btn.classList.toggle('no',  st.s === 'no');
+  btn.classList.toggle('lg',  !!st.legacy);
+  btn.querySelector('.st').textContent =
+    (st.s === null ? dict.null : dict[st.s]) + (st.legacy ? '（旧）' : '');
+}
+
 function paint() {
-  const rec = state.rec;
-  if (!rec) return;
+  const rec = state.rec; if (!rec) return;
   const d = toDate(state.date);
 
   $('hDate').textContent = `${d.getFullYear()}/${pad(d.getMonth()+1)}/${pad(d.getDate())}（${WEEK[d.getDay()]}）`;
-  const left = daysUntil(CONFIG.TARGET_DATE, state.date);
-  $('hCountdown').innerHTML = left >= 0
-    ? `${CONFIG.TARGET_DATE.replace(/-/g,'/')} まで あと <b>${left}</b> 日`
-    : `${CONFIG.TARGET_DATE.replace(/-/g,'/')} から <b>${-left}</b> 日経過`;
-  const sc = score(rec);
-  $('hScore').textContent = sc.done;
-  $('hScoreMax').textContent = sc.total;
-  $('hProgress').style.width = Math.round(sc.done / sc.total * 100) + '%';
-  $('editBar').hidden = state.date === logicalToday();
+  const sleep = Model.sleepMinutes(state.date, rec, state.prev);
+  $('hSleep').textContent = Model.fmtSleep(sleep);
 
+  if (CONFIG.SHOW_COUNTDOWN && CONFIG.TARGET_DATE) {
+    const left = Math.round((toDate(CONFIG.TARGET_DATE) - d) / 86400000);
+    $('hCountdown').hidden = false;
+    $('hCountdown').textContent = `${CONFIG.TARGET_DATE.replace(/-/g,'/')} まで あと ${left} 日`;
+  }
+  $('editBar').hidden  = state.date === logicalToday();
+  $('legacyBar').hidden = rec.v === 2;
+
+  /* 時刻 */
   for (const s of TIME_SLOTS) {
     const el = document.querySelector(`.slot[data-slot="${s.key}"]`);
-    const v  = rec.times[s.key];
+    const v = rec.times[s.key];
     el.classList.toggle('done', !!v);
-    el.querySelector('.val').textContent = v || '--:--';
-    if (s.meal) {
-      const m = rec.meals[s.meal];
-      const filled = !!(m.text || m.protein || m.veggie);
-      const btn = el.querySelector('.more');
-      btn.classList.toggle('filled', filled);
-      btn.textContent = filled ? '●' : '＋';
+    const val = el.querySelector('.val');
+    val.textContent = v || '未記録';
+    val.classList.toggle('none', !v);
+  }
+
+  /* 食事の質 */
+  for (const m of MEALS) {
+    const row = document.querySelector(`.meal[data-meal="${m.key}"]`);
+    row.querySelector('.mtime').textContent = rec.times[m.key] || '未記録';
+    for (const n of NUTRI_ITEMS) {
+      triPaint(row.querySelector(`[data-n="${n.key}"]`), Model.nutriState(rec, m.key, n.key), TRI.nutri);
     }
+    const memo = row.querySelector('.memo');
+    const has = !!Model.mealText(rec, m.key);
+    memo.classList.toggle('filled', has);
+    memo.textContent = has ? '●' : '＋';
   }
 
-  for (const c of CHECK_ITEMS) {
-    document.querySelector(`[data-check="${c.key}"]`).classList.toggle('on', !!rec.checks[c.key]);
+  /* セルフケア・便通 */
+  for (const c of CARE_ITEMS) {
+    triPaint(document.querySelector(`[data-care="${c.key}"]`), Model.careState(rec, c.key), TRI.care);
+  }
+  for (const o of OTHER_ITEMS) {
+    triPaint(document.querySelector(`[data-other="${o.key}"]`), Model.otherState(rec, o.key), TRI[o.dict]);
   }
 
-  for (const c of CONDITION_ITEMS) {
+  /* 運動 */
+  const wst = Model.workoutState(rec);
+  const planned = Model.isWorkoutDay(state.date);
+  $('wkPlan').innerHTML = planned ? '今日は<b>予定日</b>です' : '今日は予定外（休息日）';
+  const wk = Model.weekWorkout(state.date, state.week);
+  $('wkWeek').textContent = `今週 ${wk.done} / ${wk.planned} 回`;
+  document.querySelectorAll('[data-wk]').forEach(b => {
+    b.classList.toggle('on', b.dataset.wk === wst.s);
+    b.classList.toggle('auto', b.dataset.wk === wst.s && wst.auto);
+  });
+  $('wkClear').hidden = !rec.workout;
+
+  /* 体調 */
+  for (const c of COND_ITEMS) {
     const el = document.querySelector(`[data-cond="${c.key}"]`);
-    const v  = rec.condition[c.key];
+    const r = Model.condValue(rec, c.key);
     const now = el.querySelector('.now');
-    const set = v !== null && v !== undefined;
-    now.textContent = set ? `${v} / 10` : '未入力';
-    now.classList.toggle('set', set);
-    el.querySelectorAll('.sc').forEach(b => b.classList.toggle('on', Number(b.dataset.v) === v));
+    now.textContent = r.v === null ? '未入力' : `${r.v} / 10` + (r.legacy ? '（旧）' : '');
+    now.classList.toggle('set', r.v !== null);
+    el.querySelectorAll('.sc').forEach(b => b.classList.toggle('on', Number(b.dataset.v) === r.v));
   }
+  const lf = Model.legacyFatigue(rec);
+  $('fatigueNote').hidden = lf === null;
+  if (lf !== null) $('fatigueNote').textContent =
+    `この日には旧「疲労感」${lf}/10 が記録されています。元気度とは別の指標のため、合算しません。`;
 
+  /* 任意記録 */
   const w = $('inWeight'), ws = $('inWaist'), me = $('inMemo');
   if (document.activeElement !== w)  w.value  = rec.weight ?? '';
   if (document.activeElement !== ws) ws.value = rec.waist  ?? '';
   if (document.activeElement !== me) me.value = rec.memo   ?? '';
+
+  paintSummary(sleep, wk);
 }
 
-/* ---------- 「昨日の就寝が未記録」バナー ---------- */
+function paintSummary(sleep, wk) {
+  const rec = state.rec;
+  const b = Model.basicSummary(rec);
+  const c = Model.careSummary(rec);
+  const rows = [];
+  rows.push(['基本生活', `<em>${b.done}/${b.total}</em>実施` +
+    (b.missing.length ? ` <i>未記録 ${b.missing.length}（${b.missing.join('・')}）</i>` : '')]);
+  for (const n of NUTRI_ITEMS) {
+    const s = Model.nutriSummary(rec, n.key);
+    rows.push([n.short, `<em>あり${s.yes}</em> <i>なし${s.no}・未入力${s.un}</i>`]);
+  }
+  rows.push(['セルフケア', `<em>${c.yes}/${c.total}</em>実施 <i>未実施${c.no}・未入力${c.un}</i>`]);
+  rows.push(['筋トレ', `<em>${Model.workoutLabel(rec)}</em> <i>今週${wk.done}/${wk.planned}回</i>`]);
+  rows.push(['睡眠', `<em>${Model.fmtSleep(sleep)}</em>`]);
+  const f = Model.condValue(rec, 'fulfill');
+  rows.push(['達成感（主観）', f.v === null ? '<i>未入力</i>' : `<em>${f.v}/10</em>`]);
+  $('summary').innerHTML = rows.map(r =>
+    `<div class="r"><span class="k">${r[0]}</span><span class="v">${r[1]}</span></div>`).join('');
+}
+
 async function updateSleepNotice() {
   const el = $('sleepNotice');
   if (noticeHidden || state.date !== logicalToday()) { el.hidden = true; return; }
   const y = prevDay(logicalToday());
   const rec = await Storage.getDay(y);
-  const used = Object.values(rec.times).some(Boolean) || Object.values(rec.checks).some(Boolean);
+  const used = Object.values(rec.times).some(Boolean);
   el.hidden = !(used && !rec.times.sleep);
   el.dataset.date = y;
 }
@@ -200,58 +257,70 @@ async function updateSleepNotice() {
    ============================================================ */
 function bindEvents() {
 
-  /* --- 時刻ボタン --- */
   $('timeList').addEventListener('click', (e) => {
-    const btn = e.target.closest('button');
-    if (!btn) return;
+    const btn = e.target.closest('button'); if (!btn) return;
     const key = btn.closest('.slot').dataset.slot;
-
-    if (btn.dataset.act === 'tap') {
-      if (state.rec.times[key]) { openSheet(key, state.date); return; }
-      const t = nowHM();
-      mutate(r => { r.times[key] = t; });
-      toast(`${TIME_SLOTS.find(s => s.key === key).label}　${t}`);
-      return;
-    }
-    if (btn.dataset.act === 'detail') openMealSheet(TIME_SLOTS.find(s => s.key === key).meal);
+    if (state.rec.times[key]) { openSheet(key, state.date); return; }
+    const t = nowHM();
+    mutate(r => { r.times[key] = t; });
+    toast(`${TIME_SLOTS.find(s => s.key === key).label}　${t}`);
   });
 
-  /* --- チェック項目 --- */
-  $('checkList').addEventListener('click', (e) => {
-    const b = e.target.closest('[data-check]');
-    if (!b) return;
-    mutate(r => { r.checks[b.dataset.check] = !r.checks[b.dataset.check]; });
+  $('nutriList').addEventListener('click', (e) => {
+    const btn = e.target.closest('button'); if (!btn) return;
+    const meal = btn.closest('.meal').dataset.meal;
+    if (btn.dataset.act === 'memo') { openMealSheet(meal); return; }
+    const k = btn.dataset.n;
+    const cur = Model.nutriState(state.rec, meal, k).s;
+    mutate(r => { r.nutri[meal][k] = nextTri(cur); });
   });
 
-  /* --- 体調 --- */
+  $('careList').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-care]'); if (!b) return;
+    const k = b.dataset.care;
+    const cur = Model.careState(state.rec, k).s;
+    mutate(r => { r.care[k] = nextTri(cur); });
+  });
+
+  $('bowelBox').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-other]'); if (!b) return;
+    const k = b.dataset.other;
+    const cur = Model.otherState(state.rec, k).s;
+    mutate(r => { r[k] = nextTri(cur); });
+  });
+
+  $('wkGrid').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-wk]'); if (!b) return;
+    const v = b.dataset.wk;
+    mutate(r => { r.workout = (r.workout === v) ? null : v; });
+  });
+  $('wkClear').addEventListener('click', () => mutate(r => { r.workout = null; }));
+
   $('condList').addEventListener('click', (e) => {
-    const b = e.target.closest('.sc, .clear');
-    if (!b) return;
+    const b = e.target.closest('.sc, .clear'); if (!b) return;
     const k = b.closest('[data-cond]').dataset.cond;
     const v = b.dataset.v === '' ? null : Number(b.dataset.v);
-    mutate(r => { r.condition[k] = (r.condition[k] === v) ? null : v; });
+    const cur = Model.condValue(state.rec, k).v;
+    mutate(r => { r.cond[k] = (cur === v) ? null : v; });
   });
 
-  /* --- 任意記録 --- */
   const num = (el) => el.value.trim() === '' ? null : Number(el.value);
   $('inWeight').addEventListener('input', () => mutate(r => { r.weight = num($('inWeight')); }, { immediate:false }));
   $('inWaist') .addEventListener('input', () => mutate(r => { r.waist  = num($('inWaist'));  }, { immediate:false }));
   $('inMemo')  .addEventListener('input', () => mutate(r => { r.memo   = $('inMemo').value;  }, { immediate:false }));
   ['inWeight','inWaist','inMemo'].forEach(id => $(id).addEventListener('blur', flush));
 
-  /* --- 報告文 --- */
   $('btnReport').addEventListener('click', () => {
-    $('reportText').value = buildReport(state.rec);
+    const sleep = Model.sleepMinutes(state.date, state.rec, state.prev);
+    const wk = Model.weekWorkout(state.date, state.week);
+    $('reportText').value = Model.buildReport(state.rec, sleep, wk);
     $('reportWrap').hidden = false;
     $('copyHint').textContent = '長押しでも選択できます';
   });
   $('btnSelect').addEventListener('click', () => { $('reportText').focus(); $('reportText').select(); });
   $('btnCopy').addEventListener('click', async () => {
-    const text = $('reportText').value;
-    try {
-      await navigator.clipboard.writeText(text);
-      $('copyHint').textContent = 'コピーしました';
-    } catch {
+    try { await navigator.clipboard.writeText($('reportText').value); $('copyHint').textContent = 'コピーしました'; }
+    catch {
       $('reportText').focus(); $('reportText').select();
       const okc = document.execCommand && document.execCommand('copy');
       $('copyHint').textContent = okc ? 'コピーしました' : '選択しました。長押しでコピーしてください';
@@ -259,23 +328,16 @@ function bindEvents() {
     toast('報告文をコピー');
   });
 
-  /* --- タブ --- */
   document.querySelectorAll('.tab').forEach(t => t.addEventListener('click', () => switchView(t.dataset.view)));
   $('btnBackToday').addEventListener('click', async () => { await load(logicalToday()); switchView('today'); });
-
-  /* --- 昨日の就寝バナー --- */
   $('btnFixSleep').addEventListener('click', () => openSheet('sleep', $('sleepNotice').dataset.date));
   $('btnHideSleep').addEventListener('click', () => { noticeHidden = true; $('sleepNotice').hidden = true; });
 
-  /* --- 履歴 --- */
   $('histList').addEventListener('click', async (e) => {
-    const row = e.target.closest('[data-date]');
-    if (!row) return;
-    await load(row.dataset.date);
-    switchView('today');
+    const row = e.target.closest('[data-date]'); if (!row) return;
+    await load(row.dataset.date); switchView('today');
   });
 
-  /* --- 時刻シート --- */
   $('sheet').addEventListener('click', (e) => { if (e.target.dataset.close) closeSheet(); });
   $('sheetNow').addEventListener('click', () => { $('sheetTime').value = nowHM(); });
   $('sheetSave').addEventListener('click', async () => {
@@ -291,18 +353,14 @@ function bindEvents() {
     toast('削除しました');
   });
 
-  /* --- 食事詳細シート --- */
   $('mealSheet').addEventListener('click', (e) => { if (e.target.dataset.close) closeMealSheet(); });
-  $('mealText').addEventListener('input', () => mutate(r => { r.meals[state.meal].text = $('mealText').value; }, { immediate:false }));
-  $('mealProtein').addEventListener('click', () => toggleMeal('protein'));
-  $('mealVeggie') .addEventListener('click', () => toggleMeal('veggie'));
+  $('mealText').addEventListener('input', () =>
+    mutate(r => { r.mealText[state.meal] = $('mealText').value; }, { immediate:false }));
 
-  /* --- バックアップ --- */
   $('btnExport').addEventListener('click', exportBackup);
   $('btnImport').addEventListener('click', () => $('fileImport').click());
   $('fileImport').addEventListener('change', importBackup);
 
-  /* --- 日付またぎ対策 --- */
   document.addEventListener('visibilitychange', async () => {
     if (document.visibilityState !== 'visible') return;
     if (state.date !== logicalToday()) { noticeHidden = false; await load(logicalToday()); }
@@ -310,44 +368,36 @@ function bindEvents() {
   });
 }
 
-/* ---------- シート制御 ---------- */
+/* ---------- シート ---------- */
 function openSheet(key, date) {
+  $('toast').hidden = true;
   state.slot = key; state.slotDate = date;
   const label = TIME_SLOTS.find(s => s.key === key).label;
   const other = date !== state.date;
   $('sheetTitle').textContent = (other ? '昨日の ' : '') + label + ' の記録';
-  const cur = other ? null : state.rec.times[key];
-  $('sheetTime').value = cur || (key === 'sleep' ? CONFIG.SLEEP_DEFAULT : nowHM());
+  $('sheetTime').value = other ? CONFIG.SLEEP_DEFAULT
+                               : (state.rec.times[key] || (key === 'sleep' ? CONFIG.SLEEP_DEFAULT : nowHM()));
   if (other) Storage.getDay(date).then(r => { if (r.times[key]) $('sheetTime').value = r.times[key]; });
   $('sheet').hidden = false;
 }
 function closeSheet() { $('sheet').hidden = true; }
 
-/** シートの内容を、対象の日付へ反映する */
 async function applySheet(fn) {
   if (state.slotDate === state.date) mutate(fn);
-  else await mutateOther(state.slotDate, fn);
+  else { await mutateOther(state.slotDate, fn); await load(state.date); }
   closeSheet();
   await updateSleepNotice();
   if (state.view === 'history') await renderHistory();
 }
 
 function openMealSheet(meal) {
+  $('toast').hidden = true;
   state.meal = meal;
-  const label = TIME_SLOTS.find(s => s.meal === meal).label;
-  $('mealTitle').textContent = label + ' の詳細';
-  const m = state.rec.meals[meal];
-  $('mealText').value = m.text || '';
-  $('mealProtein').classList.toggle('on', !!m.protein);
-  $('mealVeggie') .classList.toggle('on', !!m.veggie);
+  $('mealTitle').textContent = MEALS.find(m => m.key === meal).label + ' のメモ';
+  $('mealText').value = Model.mealText(state.rec, meal);
   $('mealSheet').hidden = false;
 }
 function closeMealSheet() { flush(); $('mealSheet').hidden = true; }
-function toggleMeal(field) {
-  mutate(r => { r.meals[state.meal][field] = !r.meals[state.meal][field]; });
-  const b = field === 'protein' ? $('mealProtein') : $('mealVeggie');
-  b.classList.toggle('on', state.rec.meals[state.meal][field]);
-}
 
 async function switchView(name) {
   state.view = name;
@@ -358,70 +408,33 @@ async function switchView(name) {
   window.scrollTo(0, 0);
 }
 
-/* ============================================================
-   履歴
-   ============================================================ */
+/* ---------- 履歴 ---------- */
 async function renderHistory() {
   const days = await Storage.listDays();
-  const wrap = $('histList');
-  wrap.innerHTML = '';
+  const byDate = {}; days.forEach(r => { byDate[r.date] = r; });
+  const wrap = $('histList'); wrap.innerHTML = '';
   $('histEmpty').hidden = days.length > 0;
   const today = logicalToday();
   for (const rec of days) {
     const d = toDate(rec.date);
-    const sc = score(rec);
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'hist' + (rec.date === today ? ' today' : '');
-    b.dataset.date = rec.date;
-    b.innerHTML = `
-      <span class="d">${pad(d.getMonth()+1)}/${pad(d.getDate())}${rec.checks.period ? '<span class="pmark">●</span>' : ''}<small>${WEEK[d.getDay()]}曜</small></span>
-      <span class="s">${sc.done}/${sc.total}</span>
-      <span>${rec.times.wake  || '--:--'}</span>
-      <span>${rec.times.sleep || '--:--'}</span>
-      <span>${rec.checks.workout ? '○' : '×'}</span>`;
-    wrap.appendChild(b);
+    const b = Model.basicSummary(rec);
+    const c = Model.careSummary(rec);
+    const sl = Model.sleepMinutes(rec.date, rec, byDate[prevDay(rec.date)] || null);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'hist' + (rec.date === today ? ' today' : '') + (rec.v !== 2 ? ' lg' : '');
+    btn.dataset.date = rec.date;
+    btn.innerHTML = `
+      <span class="d">${pad(d.getMonth()+1)}/${pad(d.getDate())}${Model.otherState(rec,'period').s==='yes'?'<span class="pmark">●</span>':''}<small>${WEEK[d.getDay()]}曜</small></span>
+      <span class="g">${b.done}/${b.total}</span>
+      <span class="g">${c.yes}/${c.total}</span>
+      <span class="${Model.workoutDone(rec) ? 'g' : 'mut'}">${Model.workoutLabel(rec).replace('（予定外）','')}</span>
+      <span class="${sl.min ? '' : 'mut'}">${Model.fmtSleep(sl)}</span>`;
+    wrap.appendChild(btn);
   }
 }
 
-/* ============================================================
-   報告文（項目は config.js から自動生成）
-   ============================================================ */
-function buildReport(rec) {
-  const d = toDate(rec.date);
-  const L = [];
-  const mark = (b) => b ? '○' : '×';
-  const time = (k) => rec.times[k] ? trimHM(rec.times[k]) : '未記録';
-
-  L.push(`${d.getFullYear()}/${pad(d.getMonth()+1)}/${pad(d.getDate())}`);
-  for (const s of TIME_SLOTS) if (s.key !== 'sleep') L.push(`${s.label} ${time(s.key)}`);
-
-  for (const c of CHECK_ITEMS) {
-    if (c.marker) { if (rec.checks[c.key]) L.push(`${c.label} ○`); }
-    else L.push(`${c.label} ${mark(rec.checks[c.key])}`);
-  }
-
-  const meals = Object.values(rec.meals);
-  L.push(`たんぱく質 ${meals.filter(m => m.protein).length}/${meals.length}食`);
-  L.push(`野菜・果物 ${meals.filter(m => m.veggie).length}/${meals.length}食`);
-
-  for (const c of CONDITION_ITEMS) {
-    const v = rec.condition[c.key];
-    if (v !== null && v !== undefined) L.push(`${c.short || c.label} ${v}/10`);
-  }
-
-  L.push(`就寝 ${time('sleep')}`);
-  if (rec.weight != null) L.push(`体重 ${rec.weight}kg`);
-  if (rec.waist  != null) L.push(`ウエスト ${rec.waist}cm`);
-  if (rec.memo && rec.memo.trim()) L.push(`メモ ${rec.memo.trim()}`);
-  const sc = score(rec);
-  L.push(`達成 ${sc.done}/${sc.total}`);
-  return L.join('\n');
-}
-
-/* ============================================================
-   バックアップ
-   ============================================================ */
+/* ---------- バックアップ ---------- */
 async function exportBackup() {
   const json = await Storage.exportAll();
   const name = `daily-care-backup-${logicalToday()}.json`;
@@ -429,8 +442,7 @@ async function exportBackup() {
     const file = new File([json], name, { type: 'application/json' });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
       await navigator.share({ files: [file], title: name });
-      toast('書き出しました');
-      return;
+      toast('書き出しました'); return;
     }
   } catch (e) { if (e && e.name === 'AbortError') return; }
   try {
@@ -441,8 +453,7 @@ async function exportBackup() {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     toast('書き出しました');
   } catch {
-    $('exportText').value = json;
-    $('exportText').hidden = false;
+    $('exportText').value = json; $('exportText').hidden = false;
     toast('下の文字をコピーして保存してください');
   }
 }
@@ -465,22 +476,16 @@ async function importBackup(e) {
   toast(`${n}日分を復元しました`);
 }
 
-/* ============================================================
-   起動
-   ============================================================ */
+/* ---------- 起動 ---------- */
 async function init() {
-  buildTimeList();
-  buildCheckList();
-  buildCondList();
+  buildTimeList(); buildNutri(); buildCare(); buildOther(); buildWorkout(); buildCond();
   bindEvents();
   $('fVer').textContent = CONFIG.VERSION;
   await load(logicalToday());
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
-  }
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 
-window.App = { state, load, buildReport, score, logicalToday, switchView };
+window.App = { state, load, logicalToday, switchView, Model };
 init();
 
 })();

@@ -1,9 +1,9 @@
 /* sw.js --- オフラインでも起動できるようにファイルを保存しておく係。
    ファイルを更新したら CACHE の "v1" を v2, v3 と上げること。 */
-const CACHE = 'dailycare-v2';
+const CACHE = 'dailycare-v4';
 const ASSETS = [
   './', './index.html', './css/style.css',
-  './js/config.js', './js/storage.js', './js/app.js',
+  './js/config.js', './js/storage.js', './js/model.js', './js/app.js',
   './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'
 ];
 
