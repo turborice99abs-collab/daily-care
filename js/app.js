@@ -5,8 +5,7 @@
 'use strict';
 
 const $ = (id) => document.getElementById(id);
-const { pad, ymd, toDate, prevDay } = Model;
-const WEEK = ['日','月','火','水','木','金','土'];
+const { pad, ymd, toDate, prevDay, addDays, diffDays, md, WEEKJP } = Model;
 
 function logicalToday() {
   const d = new Date();
@@ -23,8 +22,11 @@ function toast(msg) {
 }
 
 /* ---------- 状態 ---------- */
-const state = { date: logicalToday(), rec: null, prev: null, week: {},
-                view: 'today', slot: null, slotDate: null, meal: null };
+const state = {
+  date: logicalToday(), rec: null, prev: null, week: {}, periods: [], restart: null,
+  view: 'today', slot: null, slotDate: null, meal: null,
+  share: { preset: null, days: 30, from: null, to: null, fields: new Set(), daily: true },
+};
 let saveTimer = null;
 let noticeHidden = false;
 
@@ -32,12 +34,13 @@ async function load(date) {
   state.date = date;
   state.rec  = await Storage.getDay(date);
   state.prev = await Storage.getDay(prevDay(date));
+  state.periods = await Storage.getPeriods();
   state.week = {};
   for (const d of Model.weekRange(date)) {
     state.week[d] = (d === date) ? state.rec : await Storage.getDay(d);
   }
   paint();
-  await updateSleepNotice();
+  await updateNotices();
 }
 
 function mutate(fn, { immediate = true } = {}) {
@@ -53,7 +56,6 @@ async function mutateOther(date, fn) {
   fn(rec);
   await Storage.saveDay(date, rec);
 }
-/* 3状態を 未入力 → あり → なし → 未入力 と回す */
 const nextTri = (s) => s === null ? 'yes' : s === 'yes' ? 'no' : null;
 
 /* ============================================================
@@ -69,7 +71,6 @@ function buildTimeList() {
     w.appendChild(el);
   }
 }
-
 function buildNutri() {
   const w = $('nutriList'); w.innerHTML = '';
   for (const m of MEALS) {
@@ -83,7 +84,6 @@ function buildNutri() {
     w.appendChild(row);
   }
 }
-
 function buildCare() {
   const w = $('careList'); w.innerHTML = '';
   for (const c of CARE_ITEMS) {
@@ -93,7 +93,6 @@ function buildCare() {
     w.appendChild(b);
   }
 }
-
 function buildOther() {
   const w = $('bowelBox'); w.innerHTML = '';
   for (const o of OTHER_ITEMS) {
@@ -103,7 +102,6 @@ function buildOther() {
     w.appendChild(b);
   }
 }
-
 function buildWorkout() {
   const g = $('wkGrid'); g.innerHTML = '';
   for (const s of WORKOUT_STATES) {
@@ -113,9 +111,9 @@ function buildWorkout() {
     g.appendChild(b);
   }
 }
-
 function buildCond() {
   const w = $('condList'); w.innerHTML = '';
+  const N = CONFIG.COND_MAX;
   for (const c of COND_ITEMS) {
     const el = document.createElement('div');
     el.className = 'cond'; el.dataset.cond = c.key;
@@ -123,8 +121,8 @@ function buildCond() {
       <div class="cond-head"><span class="name">${c.label}</span>
         <span class="right"><span class="now">未入力</span>
           <button type="button" class="clear" data-v="">消す</button></span></div>
-      <div class="anchor"><span>0 ${c.low}</span><span>${c.high} 10</span></div>
-      <div class="scale">${Array.from({length:11},(_,i)=>`<button type="button" class="sc" data-v="${i}">${i}</button>`).join('')}</div>`;
+      <div class="anchor"><span>1 ${c.low}</span><span>${c.high} ${N}</span></div>
+      <div class="scale">${Array.from({length:N},(_,i)=>`<button type="button" class="sc" data-v="${i+1}">${i+1}</button>`).join('')}</div>`;
     w.appendChild(el);
   }
 }
@@ -144,19 +142,12 @@ function paint() {
   const rec = state.rec; if (!rec) return;
   const d = toDate(state.date);
 
-  $('hDate').textContent = `${d.getFullYear()}/${pad(d.getMonth()+1)}/${pad(d.getDate())}（${WEEK[d.getDay()]}）`;
+  $('hDate').textContent = `${d.getFullYear()}/${pad(d.getMonth()+1)}/${pad(d.getDate())}（${WEEKJP[d.getDay()]}）`;
   const sleep = Model.sleepMinutes(state.date, rec, state.prev);
   $('hSleep').textContent = Model.fmtSleep(sleep);
-
-  if (CONFIG.SHOW_COUNTDOWN && CONFIG.TARGET_DATE) {
-    const left = Math.round((toDate(CONFIG.TARGET_DATE) - d) / 86400000);
-    $('hCountdown').hidden = false;
-    $('hCountdown').textContent = `${CONFIG.TARGET_DATE.replace(/-/g,'/')} まで あと ${left} 日`;
-  }
-  $('editBar').hidden  = state.date === logicalToday();
+  $('editBar').hidden = state.date === logicalToday();
   $('legacyBar').hidden = rec.v === 2;
 
-  /* 時刻 */
   for (const s of TIME_SLOTS) {
     const el = document.querySelector(`.slot[data-slot="${s.key}"]`);
     const v = rec.times[s.key];
@@ -166,7 +157,6 @@ function paint() {
     val.classList.toggle('none', !v);
   }
 
-  /* 食事の質 */
   for (const m of MEALS) {
     const row = document.querySelector(`.meal[data-meal="${m.key}"]`);
     row.querySelector('.mtime').textContent = rec.times[m.key] || '未記録';
@@ -179,7 +169,6 @@ function paint() {
     memo.textContent = has ? '●' : '＋';
   }
 
-  /* セルフケア・便通 */
   for (const c of CARE_ITEMS) {
     triPaint(document.querySelector(`[data-care="${c.key}"]`), Model.careState(rec, c.key), TRI.care);
   }
@@ -187,10 +176,18 @@ function paint() {
     triPaint(document.querySelector(`[data-other="${o.key}"]`), Model.otherState(rec, o.key), TRI[o.dict]);
   }
 
+  /* 生理 */
+  const pb = $('periodBtn');
+  const on = Model.periodOn(state.periods, state.date);
+  pb.classList.toggle('on', !!on);
+  pb.classList.toggle('lg', !on && Model.legacyPeriodMark(rec));
+  pb.querySelector('.st').textContent = on
+    ? (on.ongoing ? `${on.day}日目（継続中）` : `${on.day}日目`)
+    : (Model.legacyPeriodMark(rec) ? '開始日（旧）' : '記録なし');
+
   /* 運動 */
   const wst = Model.workoutState(rec);
-  const planned = Model.isWorkoutDay(state.date);
-  $('wkPlan').innerHTML = planned ? '今日は<b>予定日</b>です' : '今日は予定外（休息日）';
+  $('wkPlan').innerHTML = Model.isWorkoutDay(state.date) ? '今日は<b>予定日</b>です' : '今日は予定外（休息日）';
   const wk = Model.weekWorkout(state.date, state.week);
   $('wkWeek').textContent = `今週 ${wk.done} / ${wk.planned} 回`;
   document.querySelectorAll('[data-wk]').forEach(b => {
@@ -202,18 +199,23 @@ function paint() {
   /* 体調 */
   for (const c of COND_ITEMS) {
     const el = document.querySelector(`[data-cond="${c.key}"]`);
-    const r = Model.condValue(rec, c.key);
+    const v = Model.condValue(rec, c.key).v;
     const now = el.querySelector('.now');
-    now.textContent = r.v === null ? '未入力' : `${r.v} / 10` + (r.legacy ? '（旧）' : '');
-    now.classList.toggle('set', r.v !== null);
-    el.querySelectorAll('.sc').forEach(b => b.classList.toggle('on', Number(b.dataset.v) === r.v));
+    now.textContent = v === null ? '未入力' : `${v} / ${CONFIG.COND_MAX}`;
+    now.classList.toggle('set', v !== null);
+    el.querySelectorAll('.sc').forEach(b => b.classList.toggle('on', Number(b.dataset.v) === v));
+  }
+  const olds = [];
+  for (const c of COND_ITEMS) {
+    const o = Model.oldTen(rec, c.key);
+    if (o !== null) olds.push(`${c.short} ${o}/10`);
   }
   const lf = Model.legacyFatigue(rec);
-  $('fatigueNote').hidden = lf === null;
-  if (lf !== null) $('fatigueNote').textContent =
-    `この日には旧「疲労感」${lf}/10 が記録されています。元気度とは別の指標のため、合算しません。`;
+  if (lf !== null) olds.push(`旧疲労感 ${lf}/10`);
+  $('oldNote').hidden = olds.length === 0;
+  if (olds.length) $('oldNote').textContent =
+    `この日には旧10段階の記録があります（${olds.join('・')}）。別の指標のため、5段階の集計には混ぜません。`;
 
-  /* 任意記録 */
   const w = $('inWeight'), ws = $('inWaist'), me = $('inMemo');
   if (document.activeElement !== w)  w.value  = rec.weight ?? '';
   if (document.activeElement !== ws) ws.value = rec.waist  ?? '';
@@ -224,8 +226,7 @@ function paint() {
 
 function paintSummary(sleep, wk) {
   const rec = state.rec;
-  const b = Model.basicSummary(rec);
-  const c = Model.careSummary(rec);
+  const b = Model.basicSummary(rec), c = Model.careSummary(rec);
   const rows = [];
   rows.push(['基本生活', `<em>${b.done}/${b.total}</em>実施` +
     (b.missing.length ? ` <i>未記録 ${b.missing.length}（${b.missing.join('・')}）</i>` : '')]);
@@ -237,19 +238,30 @@ function paintSummary(sleep, wk) {
   rows.push(['筋トレ', `<em>${Model.workoutLabel(rec)}</em> <i>今週${wk.done}/${wk.planned}回</i>`]);
   rows.push(['睡眠', `<em>${Model.fmtSleep(sleep)}</em>`]);
   const f = Model.condValue(rec, 'fulfill');
-  rows.push(['達成感（主観）', f.v === null ? '<i>未入力</i>' : `<em>${f.v}/10</em>`]);
+  rows.push(['達成感（主観）', f.v === null ? '<i>未入力</i>' : `<em>${f.v}/${CONFIG.COND_MAX}</em>`]);
   $('summary').innerHTML = rows.map(r =>
     `<div class="r"><span class="k">${r[0]}</span><span class="v">${r[1]}</span></div>`).join('');
 }
 
-async function updateSleepNotice() {
+async function updateNotices() {
+  const today = logicalToday();
+  /* 昨日の就寝 */
   const el = $('sleepNotice');
-  if (noticeHidden || state.date !== logicalToday()) { el.hidden = true; return; }
-  const y = prevDay(logicalToday());
-  const rec = await Storage.getDay(y);
-  const used = Object.values(rec.times).some(Boolean);
-  el.hidden = !(used && !rec.times.sleep);
-  el.dataset.date = y;
+  if (noticeHidden || state.date !== today) el.hidden = true;
+  else {
+    const y = prevDay(today);
+    const r = await Storage.getDay(y);
+    el.hidden = !(Object.values(r.times).some(Boolean) && !r.times.sleep);
+    el.dataset.date = y;
+  }
+  /* 生理が長引いている */
+  const pn = $('periodNotice');
+  const act = Model.activePeriod(state.periods);
+  if (act && state.date === today) {
+    const n = diffDays(act.start, today) + 1;
+    pn.hidden = n < CONFIG.PERIOD_WARN_DAYS;
+    pn.textContent = `生理の記録が${n}日続いています。終了日の入力を忘れていませんか`;
+  } else pn.hidden = true;
 }
 
 /* ============================================================
@@ -277,22 +289,21 @@ function bindEvents() {
 
   $('careList').addEventListener('click', (e) => {
     const b = e.target.closest('[data-care]'); if (!b) return;
-    const k = b.dataset.care;
-    const cur = Model.careState(state.rec, k).s;
-    mutate(r => { r.care[k] = nextTri(cur); });
+    const cur = Model.careState(state.rec, b.dataset.care).s;
+    mutate(r => { r.care[b.dataset.care] = nextTri(cur); });
   });
 
   $('bowelBox').addEventListener('click', (e) => {
     const b = e.target.closest('[data-other]'); if (!b) return;
-    const k = b.dataset.other;
-    const cur = Model.otherState(state.rec, k).s;
-    mutate(r => { r[k] = nextTri(cur); });
+    const cur = Model.otherState(state.rec, b.dataset.other).s;
+    mutate(r => { r[b.dataset.other] = nextTri(cur); });
   });
+
+  $('periodBtn').addEventListener('click', openPeriodSheet);
 
   $('wkGrid').addEventListener('click', (e) => {
     const b = e.target.closest('[data-wk]'); if (!b) return;
-    const v = b.dataset.wk;
-    mutate(r => { r.workout = (r.workout === v) ? null : v; });
+    mutate(r => { r.workout = (r.workout === b.dataset.wk) ? null : b.dataset.wk; });
   });
   $('wkClear').addEventListener('click', () => mutate(r => { r.workout = null; }));
 
@@ -301,7 +312,7 @@ function bindEvents() {
     const k = b.closest('[data-cond]').dataset.cond;
     const v = b.dataset.v === '' ? null : Number(b.dataset.v);
     const cur = Model.condValue(state.rec, k).v;
-    mutate(r => { r.cond[k] = (cur === v) ? null : v; });
+    mutate(r => { r.cond5[k] = (cur === v) ? null : v; });
   });
 
   const num = (el) => el.value.trim() === '' ? null : Number(el.value);
@@ -309,24 +320,6 @@ function bindEvents() {
   $('inWaist') .addEventListener('input', () => mutate(r => { r.waist  = num($('inWaist'));  }, { immediate:false }));
   $('inMemo')  .addEventListener('input', () => mutate(r => { r.memo   = $('inMemo').value;  }, { immediate:false }));
   ['inWeight','inWaist','inMemo'].forEach(id => $(id).addEventListener('blur', flush));
-
-  $('btnReport').addEventListener('click', () => {
-    const sleep = Model.sleepMinutes(state.date, state.rec, state.prev);
-    const wk = Model.weekWorkout(state.date, state.week);
-    $('reportText').value = Model.buildReport(state.rec, sleep, wk);
-    $('reportWrap').hidden = false;
-    $('copyHint').textContent = '長押しでも選択できます';
-  });
-  $('btnSelect').addEventListener('click', () => { $('reportText').focus(); $('reportText').select(); });
-  $('btnCopy').addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText($('reportText').value); $('copyHint').textContent = 'コピーしました'; }
-    catch {
-      $('reportText').focus(); $('reportText').select();
-      const okc = document.execCommand && document.execCommand('copy');
-      $('copyHint').textContent = okc ? 'コピーしました' : '選択しました。長押しでコピーしてください';
-    }
-    toast('報告文をコピー');
-  });
 
   document.querySelectorAll('.tab').forEach(t => t.addEventListener('click', () => switchView(t.dataset.view)));
   $('btnBackToday').addEventListener('click', async () => { await load(logicalToday()); switchView('today'); });
@@ -337,7 +330,13 @@ function bindEvents() {
     const row = e.target.closest('[data-date]'); if (!row) return;
     await load(row.dataset.date); switchView('today');
   });
+  $('btnPick').addEventListener('click', async () => {
+    const v = $('pickDate').value;
+    if (!v) { toast('日付を選んでください'); return; }
+    await load(v); switchView('today');
+  });
 
+  /* 時刻シート */
   $('sheet').addEventListener('click', (e) => { if (e.target.dataset.close) closeSheet(); });
   $('sheetNow').addEventListener('click', () => { $('sheetTime').value = nowHM(); });
   $('sheetSave').addEventListener('click', async () => {
@@ -353,18 +352,50 @@ function bindEvents() {
     toast('削除しました');
   });
 
+  /* 食事メモ */
   $('mealSheet').addEventListener('click', (e) => { if (e.target.dataset.close) closeMealSheet(); });
   $('mealText').addEventListener('input', () =>
     mutate(r => { r.mealText[state.meal] = $('mealText').value; }, { immediate:false }));
 
+  /* 生理シート */
+  $('prdSheet').addEventListener('click', (e) => { if (e.target.dataset.close) $('prdSheet').hidden = true; });
+  $('prdMain').addEventListener('click', periodMain);
+  $('prdUndo').addEventListener('click', periodUndo);
+
+  /* データ管理 */
   $('btnExport').addEventListener('click', exportBackup);
   $('btnImport').addEventListener('click', () => $('fileImport').click());
   $('fileImport').addEventListener('change', importBackup);
 
+  /* AI共有 */
+  $('presetGrid').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-preset]'); if (!b) return;
+    selectPreset(b.dataset.preset);
+  });
+  $('rangeGrid').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-range]'); if (!b) return;
+    setRange(b.dataset.range);
+  });
+  const fieldClick = (e) => {
+    const b = e.target.closest('[data-field]'); if (!b) return;
+    const k = b.dataset.field;
+    if (state.share.fields.has(k)) state.share.fields.delete(k); else state.share.fields.add(k);
+    paintFields();
+  };
+  $('fieldGrid').addEventListener('click', fieldClick);
+  $('fieldGridMore').addEventListener('click', fieldClick);
+  $('chkDaily').addEventListener('change', () => { state.share.daily = $('chkDaily').checked; });
+  $('btnBuild').addEventListener('click', buildShareText);
+  $('btnShareCopy').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText($('shareText').value); toast('コピーしました'); }
+    catch { $('shareText').focus(); $('shareText').select(); toast('選択しました。長押しでコピーを'); }
+  });
+  $('btnShareSend').addEventListener('click', shareSend);
+
   document.addEventListener('visibilitychange', async () => {
     if (document.visibilityState !== 'visible') return;
     if (state.date !== logicalToday()) { noticeHidden = false; await load(logicalToday()); }
-    else await updateSleepNotice();
+    else await updateNotices();
   });
 }
 
@@ -376,20 +407,18 @@ function openSheet(key, date) {
   const other = date !== state.date;
   $('sheetTitle').textContent = (other ? '昨日の ' : '') + label + ' の記録';
   $('sheetTime').value = other ? CONFIG.SLEEP_DEFAULT
-                               : (state.rec.times[key] || (key === 'sleep' ? CONFIG.SLEEP_DEFAULT : nowHM()));
+    : (state.rec.times[key] || (key === 'sleep' ? CONFIG.SLEEP_DEFAULT : nowHM()));
   if (other) Storage.getDay(date).then(r => { if (r.times[key]) $('sheetTime').value = r.times[key]; });
   $('sheet').hidden = false;
 }
 function closeSheet() { $('sheet').hidden = true; }
-
 async function applySheet(fn) {
   if (state.slotDate === state.date) mutate(fn);
   else { await mutateOther(state.slotDate, fn); await load(state.date); }
   closeSheet();
-  await updateSleepNotice();
+  await updateNotices();
   if (state.view === 'history') await renderHistory();
 }
-
 function openMealSheet(meal) {
   $('toast').hidden = true;
   state.meal = meal;
@@ -398,6 +427,56 @@ function openMealSheet(meal) {
   $('mealSheet').hidden = false;
 }
 function closeMealSheet() { flush(); $('mealSheet').hidden = true; }
+
+/* ---------- 生理 ---------- */
+function openPeriodSheet() {
+  $('toast').hidden = true;
+  const on = Model.periodOn(state.periods, state.date);
+  const t = $('prdTitle'), note = $('prdNote'), main = $('prdMain'), undo = $('prdUndo');
+  if (!on) {
+    t.textContent = '生理の記録';
+    note.textContent = `${md(state.date)} から生理を開始しますか。終了を押すまで自動で続きます。`;
+    main.textContent = 'この日から開始'; main.hidden = false; undo.hidden = true;
+  } else if (on.ongoing) {
+    t.textContent = '生理 継続中';
+    note.textContent = `${md(on.p.start)} から継続中（${on.day}日目）です。`;
+    main.textContent = 'この日で終了'; main.hidden = false;
+    undo.textContent = 'この記録を取り消す'; undo.hidden = false;
+  } else {
+    t.textContent = '生理の記録';
+    note.textContent = `${md(on.p.start)}〜${md(on.p.end)}（${diffDays(on.p.start, on.p.end)+1}日間）の記録があります。`;
+    main.textContent = '終了日をこの日にする'; main.hidden = false;
+    undo.textContent = 'この記録を取り消す'; undo.hidden = false;
+  }
+  $('prdSheet').hidden = false;
+}
+async function periodMain() {
+  const on = Model.periodOn(state.periods, state.date);
+  let list = state.periods.slice();
+  if (!on) {
+    list.push({ start: state.date, end: null });
+    toast('生理の記録を開始しました');
+  } else {
+    list = list.map(p => (p.start === on.p.start) ? { ...p, end: state.date } : p);
+    toast('終了日を記録しました');
+  }
+  await Storage.savePeriods(list);
+  state.periods = await Storage.getPeriods();
+  $('prdSheet').hidden = true;
+  paint(); await updateNotices();
+  if (state.view === 'history') await renderHistory();
+}
+async function periodUndo() {
+  const on = Model.periodOn(state.periods, state.date);
+  if (!on) return;
+  if (!confirm('この生理の記録を削除します。よろしいですか。')) return;
+  await Storage.savePeriods(state.periods.filter(p => p.start !== on.p.start));
+  state.periods = await Storage.getPeriods();
+  $('prdSheet').hidden = true;
+  toast('削除しました');
+  paint(); await updateNotices();
+  if (state.view === 'history') await renderHistory();
+}
 
 async function switchView(name) {
   state.view = name;
@@ -412,26 +491,131 @@ async function switchView(name) {
 async function renderHistory() {
   const days = await Storage.listDays();
   const byDate = {}; days.forEach(r => { byDate[r.date] = r; });
-  const wrap = $('histList'); wrap.innerHTML = '';
-  $('histEmpty').hidden = days.length > 0;
   const today = logicalToday();
-  for (const rec of days) {
-    const d = toDate(rec.date);
-    const b = Model.basicSummary(rec);
-    const c = Model.careSummary(rec);
-    const sl = Model.sleepMinutes(rec.date, rec, byDate[prevDay(rec.date)] || null);
+  const set = new Set(Object.keys(byDate));
+  if (state.restart && state.restart <= today) {
+    let n = 0;
+    for (let d = state.restart; d <= today && n < 800; d = addDays(d, 1), n++) set.add(d);
+  }
+  const all = [...set].sort().reverse();
+  const wrap = $('histList'); wrap.innerHTML = '';
+  $('histEmpty').hidden = all.length > 0;
+  $('pickDate').max = today;
+
+  for (const date of all) {
+    const rec = byDate[date];
+    const d = toDate(date);
     const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'hist' + (rec.date === today ? ' today' : '') + (rec.v !== 2 ? ' lg' : '');
-    btn.dataset.date = rec.date;
-    btn.innerHTML = `
-      <span class="d">${pad(d.getMonth()+1)}/${pad(d.getDate())}${Model.otherState(rec,'period').s==='yes'?'<span class="pmark">●</span>':''}<small>${WEEK[d.getDay()]}曜</small></span>
-      <span class="g">${b.done}/${b.total}</span>
-      <span class="g">${c.yes}/${c.total}</span>
-      <span class="${Model.workoutDone(rec) ? 'g' : 'mut'}">${Model.workoutLabel(rec).replace('（予定外）','')}</span>
-      <span class="${sl.min ? '' : 'mut'}">${Model.fmtSleep(sl)}</span>`;
+    btn.type = 'button'; btn.dataset.date = date;
+    const mark = (rec && Model.legacyPeriodMark(rec)) || Model.periodOn(state.periods, date)
+      ? '<span class="pmark">●</span>' : '';
+    const head = `<span class="d">${md(date)}${mark}<small>${WEEKJP[d.getDay()]}曜</small></span>`;
+    if (!rec) {
+      btn.className = 'hist empty';
+      btn.innerHTML = head + '<span class="none">記録なし（タップで入力）</span>';
+    } else {
+      const b = Model.basicSummary(rec), c = Model.careSummary(rec);
+      const sl = Model.sleepMinutes(date, rec, byDate[prevDay(date)] || null);
+      btn.className = 'hist' + (date === today ? ' today' : '') + (rec.v !== 2 ? ' lg' : '');
+      btn.innerHTML = head +
+        `<span class="g">${b.done}/${b.total}</span>` +
+        `<span class="g">${c.yes}/${c.total}</span>` +
+        `<span class="${Model.workoutDone(rec) ? 'g' : 'mut'}">${Model.workoutLabel(rec)}</span>` +
+        `<span class="${sl.min ? '' : 'mut'}">${Model.fmtSleep(sl)}</span>`;
+    }
     wrap.appendChild(btn);
   }
+}
+
+/* ============================================================
+   AI共有
+   ============================================================ */
+function buildShareUI() {
+  $('presetGrid').innerHTML = SHARE_PRESETS.map(p =>
+    `<button type="button" class="pbtn" data-preset="${p.k}">${p.label}</button>`).join('');
+  $('rangeGrid').innerHTML = SHARE_RANGES.map(n =>
+    `<button type="button" class="rbtn" data-range="${n}">${n}日</button>`).join('') +
+    `<button type="button" class="rbtn" data-range="custom">任意</button>`;
+  selectPreset(SHARE_PRESETS[0].k);
+}
+function selectPreset(k) {
+  const p = SHARE_PRESETS.find(x => x.k === k); if (!p) return;
+  state.share.preset = k;
+  state.share.fields = new Set(p.on);
+  document.querySelectorAll('[data-preset]').forEach(b => b.classList.toggle('on', b.dataset.preset === k));
+  setRange(String(p.days));
+  paintFields();
+}
+function setRange(v) {
+  state.share.days = (v === 'custom') ? 'custom' : Number(v);
+  document.querySelectorAll('[data-range]').forEach(b => b.classList.toggle('on', b.dataset.range === v));
+  $('customRange').hidden = v !== 'custom';
+  const today = logicalToday();
+  if (v === 'custom') {
+    if (!$('cTo').value) $('cTo').value = today;
+    if (!$('cFrom').value) $('cFrom').value = addDays(today, -13);
+    $('cTo').max = today; $('cFrom').max = today;
+  }
+  const n = (v === 'custom') ? spanDays() : Number(v);
+  state.share.daily = n <= CONFIG.DAILY_OFF_OVER_DAYS;
+  $('chkDaily').checked = state.share.daily;
+  $('dailyHint').textContent = state.share.daily
+    ? '日別データを含めます（長くなります）'
+    : `${CONFIG.DAILY_OFF_OVER_DAYS}日を超えるため、集計だけにしています`;
+}
+function spanDays() {
+  const f = $('cFrom').value, t = $('cTo').value;
+  return (f && t && f <= t) ? diffDays(f, t) + 1 : 14;
+}
+function paintFields() {
+  const p = SHARE_PRESETS.find(x => x.k === state.share.preset) || { on: [], off: [] };
+  const main = [...p.on, ...p.off];
+  const rest = SHARE_FIELDS.filter(f => !main.includes(f.k)).map(f => f.k);
+  const chip = (k) => {
+    const f = SHARE_FIELDS.find(x => x.k === k); if (!f) return '';
+    const on = state.share.fields.has(k) ? ' on' : '';
+    return `<button type="button" class="fbtn${on}" data-field="${k}">${f.label}</button>`;
+  };
+  $('fieldGrid').innerHTML = main.map(chip).join('');
+  $('fieldGridMore').innerHTML = rest.map(chip).join('');
+  $('fieldCount').textContent = `（${state.share.fields.size}件を選択中）`;
+}
+
+async function buildShareText() {
+  const today = logicalToday();
+  let from, to;
+  if (state.share.days === 'custom') {
+    from = $('cFrom').value; to = $('cTo').value;
+    if (!from || !to || from > to) { toast('期間を正しく選んでください'); return; }
+  } else {
+    to = today; from = addDays(to, -(state.share.days - 1));
+  }
+  if (!state.share.fields.size) { toast('項目を1つ以上選んでください'); return; }
+
+  const days = await Storage.listDays();
+  const byDate = {}; days.forEach(r => { byDate[r.date] = r; });
+  const preset = (SHARE_PRESETS.find(p => p.k === state.share.preset) || {}).label || '';
+
+  const text = Model.buildShare({
+    preset, from, to, today,
+    fields: SHARE_FIELDS.map(f => f.k).filter(k => state.share.fields.has(k)),
+    includeDaily: state.share.daily,
+    byDate, periods: state.periods, restartDate: state.restart,
+  });
+  $('shareText').value = text;
+  $('shareWrap').hidden = false;
+  $('shareLen').textContent = `${text.length.toLocaleString()}文字`;
+  $('shareText').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+async function shareSend() {
+  const text = $('shareText').value;
+  if (!text) return;
+  try {
+    if (navigator.share) { await navigator.share({ text }); return; }
+  } catch (e) { if (e && e.name === 'AbortError') return; }
+  try { await navigator.clipboard.writeText(text); toast('コピーしました'); }
+  catch { $('shareText').focus(); $('shareText').select(); toast('選択しました。長押しでコピーを'); }
 }
 
 /* ---------- バックアップ ---------- */
@@ -471,6 +655,9 @@ async function importBackup(e) {
   for (const day of data.days) {
     if (day && typeof day.date === 'string') { await Storage.saveDay(day.date, day); n++; }
   }
+  if (Array.isArray(data.periods)) await Storage.savePeriods(data.periods);
+  if (data.meta && data.meta.restartDate) await Storage.setMeta({ restartDate: data.meta.restartDate });
+  state.restart = (await Storage.getMeta()).restartDate || state.restart;
   await load(state.date);
   if (state.view === 'history') await renderHistory();
   toast(`${n}日分を復元しました`);
@@ -479,8 +666,10 @@ async function importBackup(e) {
 /* ---------- 起動 ---------- */
 async function init() {
   buildTimeList(); buildNutri(); buildCare(); buildOther(); buildWorkout(); buildCond();
+  buildShareUI();
   bindEvents();
   $('fVer').textContent = CONFIG.VERSION;
+  state.restart = await Storage.ensureRestartDate(logicalToday());
   await load(logicalToday());
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 }

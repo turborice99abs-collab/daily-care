@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <title>Daily Care</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
-<meta name="theme-color" content="#0b100e">
+<meta name="theme-color" content="#151019">
 <meta name="description" content="毎日の健康・美容記録">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -34,6 +34,7 @@
       <button type="button" id="btnHideSleep" class="mini" aria-label="閉じる">×</button>
     </span>
   </div>
+  <div class="notice warn" id="periodNotice" hidden></div>
   <div class="legacy" id="legacyBar" hidden>旧形式の記録です。触れた項目だけ新形式になります</div>
 </header>
 
@@ -44,7 +45,7 @@
 
     <div class="card sum" id="summary"></div>
 
-    <h2 class="sec">基本生活（タップで現在時刻）</h2>
+    <h2 class="sec">基本生活<small>タップで現在時刻</small></h2>
     <div id="timeList" class="slots"></div>
 
     <h2 class="sec">食事の質<small>タップで あり → なし → 未入力</small></h2>
@@ -61,9 +62,12 @@
     </div>
 
     <h2 class="sec">体調・その他<small>採点には入りません</small></h2>
-    <div class="chips one" id="bowelBox"></div>
+    <div class="chips two">
+      <button type="button" class="tri" id="periodBtn"><span>生理</span><span class="st">記録なし</span></button>
+      <span id="bowelBox"></span>
+    </div>
     <div id="condList"></div>
-    <p class="legacy-note" id="fatigueNote" hidden></p>
+    <p class="legacy-note" id="oldNote" hidden></p>
 
     <details class="fold">
       <summary>任意記録（体重・ウエスト・メモ）</summary>
@@ -82,41 +86,64 @@
       </div>
     </details>
 
-    <details class="fold" id="foldReport">
-      <summary>報告文</summary>
-      <div class="fold-body">
-        <button type="button" id="btnReport" class="primary wide">報告文を生成</button>
-        <div id="reportWrap" hidden>
-          <textarea id="reportText" class="report" readonly rows="20"></textarea>
-          <div class="row2">
-            <button type="button" id="btnCopy" class="ghost wide">コピー</button>
-            <button type="button" id="btnSelect" class="ghost wide">全選択</button>
-          </div>
-          <p class="hint" id="copyHint">&nbsp;</p>
-        </div>
-      </div>
-    </details>
-
     <p class="foot">保存先: この端末の中（v<span id="fVer"></span>）</p>
   </section>
 
   <!-- ===== 履歴画面 ===== -->
   <section id="viewHistory" class="view" hidden>
+
+    <details class="fold" id="foldShare">
+      <summary>AIに渡すテキストを作る</summary>
+      <div class="fold-body">
+        <div class="lbl">相談テーマ</div>
+        <div class="pgrid" id="presetGrid"></div>
+
+        <div class="lbl">期間</div>
+        <div class="rgrid" id="rangeGrid"></div>
+        <div class="custom" id="customRange" hidden>
+          <input type="date" id="cFrom"><span>〜</span><input type="date" id="cTo">
+        </div>
+
+        <div class="lbl">共有する項目<small id="fieldCount"></small></div>
+        <div class="fgrid" id="fieldGrid"></div>
+        <details class="sub"><summary>その他の項目を追加</summary><div class="fgrid" id="fieldGridMore"></div></details>
+
+        <label class="toggle"><input type="checkbox" id="chkDaily"><span>日別データも含める</span></label>
+        <p class="hint" id="dailyHint">&nbsp;</p>
+
+        <button type="button" id="btnBuild" class="primary wide">テキストを作る</button>
+        <div id="shareWrap" hidden>
+          <textarea id="shareText" class="report" readonly rows="16"></textarea>
+          <p class="hint" id="shareLen">&nbsp;</p>
+          <div class="row2">
+            <button type="button" id="btnShareCopy" class="ghost wide">コピー</button>
+            <button type="button" id="btnShareSend" class="primary wide">共有</button>
+          </div>
+        </div>
+      </div>
+    </details>
+
+    <details class="fold" id="foldData">
+      <summary>データの管理（バックアップ）</summary>
+      <div class="fold-body">
+        <button type="button" id="btnExport" class="primary wide">バックアップを書き出す</button>
+        <p class="hint">共有メニューから「"ファイル"に保存」を選んでください。</p>
+        <div style="height:14px"></div>
+        <button type="button" id="btnImport" class="danger wide">バックアップから復元</button>
+        <input type="file" id="fileImport" accept="application/json,.json" hidden>
+        <textarea id="exportText" class="report" readonly rows="6" hidden></textarea>
+        <p class="hint">復元は同じ日付の記録を上書きします。取り消せません。</p>
+      </div>
+    </details>
+
     <h2 class="sec">履歴</h2>
+    <div class="histpick">
+      <input type="date" id="pickDate">
+      <button type="button" id="btnPick" class="ghost">この日を開く</button>
+    </div>
     <div class="histhead"><span>日付</span><span>生活</span><span>ケア</span><span>筋トレ</span><span>睡眠</span></div>
     <div id="histList" class="list"></div>
     <p class="foot" id="histEmpty" hidden>まだ記録がありません。</p>
-
-    <h2 class="sec">データの管理</h2>
-    <div class="card">
-      <button type="button" id="btnExport" class="primary wide">バックアップを書き出す</button>
-      <p class="hint">共有メニューから「"ファイル"に保存」を選んでください。</p>
-      <div style="height:14px"></div>
-      <button type="button" id="btnImport" class="danger wide">バックアップから復元</button>
-      <input type="file" id="fileImport" accept="application/json,.json" hidden>
-      <textarea id="exportText" class="report" readonly rows="6" hidden></textarea>
-      <p class="hint">復元は同じ日付の記録を上書きします。取り消せません。</p>
-    </div>
   </section>
 
 </main>
@@ -134,8 +161,8 @@
     <div class="timewrap"><input type="time" id="sheetTime" class="timeinput"></div>
     <div class="sheetgrid">
       <button type="button" id="sheetNow" class="ghost">現在時刻にする</button>
-      <button type="button" id="sheetDelete" class="danger">記録を削除</button>
       <button type="button" id="sheetSave" class="primary">保存</button>
+      <button type="button" id="sheetDelete" class="danger">記録を削除</button>
       <button type="button" id="sheetCancel" class="ghost" data-close="1">キャンセル</button>
     </div>
   </div>
@@ -148,6 +175,18 @@
     <h3 id="mealTitle">食事のメモ</h3>
     <input type="text" id="mealText" class="textinput" placeholder="食べたもの（任意）">
     <button type="button" id="mealClose" class="primary wide" data-close="1">閉じる</button>
+  </div>
+</div>
+
+<!-- 生理シート -->
+<div id="prdSheet" class="sheet" hidden>
+  <div class="sheet-bg" data-close="1"></div>
+  <div class="sheet-body" role="dialog" aria-modal="true">
+    <h3 id="prdTitle">生理の記録</h3>
+    <p class="sheet-note" id="prdNote"></p>
+    <button type="button" id="prdMain" class="primary wide">この日から開始</button>
+    <button type="button" id="prdUndo" class="danger wide" hidden>この記録を取り消す</button>
+    <button type="button" id="prdCancel" class="ghost wide" data-close="1">キャンセル</button>
   </div>
 </div>
 
